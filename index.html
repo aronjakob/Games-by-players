@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Squad Game Chart</title>
+<meta name="claude:search" content="A shared game tracker for five players, covering every group of three or more. Each group adds games, players tick want to play and own, and games everyone is ready for rise to the top. Games can be marked free or completed.">
+<style>
+:root{--bg:#f4f5f8;--card:#fff;--ink:#1c2030;--mute:#636a7e;--line:#dde0e8;--acc:#4f46e5;--ok:#137a45;--okbg:#e2f5ea}
+@media (prefers-color-scheme:dark){:root{--bg:#12141b;--card:#1b1e28;--ink:#e9ebf2;--mute:#9aa1b5;--line:#2e3342;--acc:#9a94ff;--ok:#5fd596;--okbg:#153526}}
+:root[data-theme="light"]{--bg:#f4f5f8;--card:#fff;--ink:#1c2030;--mute:#636a7e;--line:#dde0e8;--acc:#4f46e5;--ok:#137a45;--okbg:#e2f5ea}
+:root[data-theme="dark"]{--bg:#12141b;--card:#1b1e28;--ink:#e9ebf2;--mute:#9aa1b5;--line:#2e3342;--acc:#9a94ff;--ok:#5fd596;--okbg:#153526}
+body{margin:0;padding:20px 14px 60px;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:980px;margin:auto}
+h1{margin:0 0 4px;font-size:24px}h2{margin:0;font-size:18px}p{margin:4px 0;color:var(--mute)}
+section,details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:14px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer}button[aria-pressed="true"]{background:var(--acc);border-color:var(--acc);color:var(--card)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:center;white-space:nowrap}
+th{font-size:13px;color:var(--mute)}th:first-child,td:first-child{text-align:left}
+#overview tbody tr{cursor:pointer}#overview tr.sel{box-shadow:inset 4px 0 var(--acc);background:color-mix(in srgb,var(--acc) 12%,transparent)}
+#overview td button{border:0;background:none;padding:0;text-decoration:underline}
+.badge{display:inline-block;background:var(--okbg);color:var(--ok);border-radius:99px;padding:1px 9px;font-weight:600;font-size:13px}
+tr.ready{background:var(--okbg)}tr.done td:first-child b{text-decoration:line-through;color:var(--mute)}
+.pair{display:flex;gap:4px;justify-content:center}.pair button,.small{font-size:12px;padding:4px 7px}
+form{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}form input[type=text]{flex:1;min-width:180px}
+.names{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.names input{width:130px}.names input[type=color]{width:46px;height:36px;padding:3px;margin-left:4px;vertical-align:middle;cursor:pointer}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid var(--mute);margin-right:5px}td>.dot{width:14px;height:14px;margin:0}
+#status{font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<h1>Squad Game Chart</h1>
+<p>Pick a group, add games, then tick <b>Play</b> and <b>Own</b>. A game turns green and jumps to the top when everyone in the group is ready.</p>
+<p id="status">Connecting…</p>
+
+<details><summary>Player names and colours</summary><div class="names" id="names"></div></details>
+
+<section>
+<h2>All 16 groups</h2>
+<p><label>Show groups with <select id="filter"></select></label></p>
+<div class="scroll"><table id="overview"></table></div>
+</section>
+
+<section id="detail">
+<h2 id="title"></h2>
+<form id="add">
+<input type="text" id="gname" maxlength="80" placeholder="Add a game for this group" aria-label="Game name">
+<label><input type="checkbox" id="gfree"> Free</label>
+<button id="addbtn">Add game</button>
+</form>
+<div class="scroll" id="games"></div>
+</section>
+</main>
+<script>
+// Paste your Firebase Realtime Database URL between the quotes (see SETUP.md)
+const DB_URL='https://games-by-players-default-rtdb.europe-west1.firebasedatabase.app/';
+const P=[0,1,2,3,4];
+const groups=[];
+for(let m=1;m<32;m++){const g=P.filter(i=>m>>i&1);if(g.length>=3)groups.push(g)}
+groups.sort((a,b)=>a.length-b.length||a.join('').localeCompare(b.join('')));
+let names=P.map(i=>'Player '+(i+1)),games={},sel='012',filter='',colors=['#e5484d','#f5a524','#30a46c','#3e7bfa','#a855f7'],db=null,ready=false,armed='';
+const $=id=>document.getElementById(id);
+const key=g=>g.join('');
+const dot=i=>{const d=document.createElement('span');d.className='dot';d.style.background=colors[i];return d};
+const person=i=>{const h=document.createElement('th');h.append(dot(i),names[i]);return h};
+/* dark or light button text, whichever reads better on the chosen colour */
+const textOn=c=>{const [r,g,b]=[1,3,5].map(n=>parseInt(c.substr(n,2),16));return r*.299+g*.587+b*.114>140?'#111':'#fff'};
+const el=(tag,text,props)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;Object.assign(e,props);return e};
+const members=k=>[...k].map(Number);
+const isReady=g=>!g.done&&members(g.group).every(i=>g['w'+i]&&(g.free||g['o'+i]));
+const inGroup=k=>Object.entries(games).filter(([,g])=>g.group===k);
+const same=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
+
+/* storage: Firebase Realtime Database over its REST API; this browser only until DB_URL is set */
+const LS='squad-game-chart';
+const saveLocal=()=>{try{localStorage.setItem(LS,JSON.stringify({names,games,colors}))}catch(e){}};
+const url=path=>db+'/chart/'+path+'.json';
+async function send(path,method,body){
+  const r=await fetch(url(path),{method,body:body===undefined?undefined:JSON.stringify(body)});
+  if(!r.ok)throw new Error(r.status);
+}
+let queue=Promise.resolve();
+function write(path,method,body){
+  if(!db)return saveLocal();
+  queue=queue.then(()=>send(path,method,body)).catch(()=>{$('status').textContent='That change did not save. Check your connection and database rules, then reload.'});
+}
+function patch(id,fields){Object.assign(games[id],fields);write('games/'+id,'PATCH',fields)}
+function create(id,data){games[id]=data;write('games/'+id,'PUT',data)}
+function remove(id){delete games[id];write('games/'+id,'DELETE')}
+/* owning and "free" are facts about the game, so they follow it between groups */
+function patchSame(name,fields){
+  for(const [id,g] of Object.entries(games))if(same(g.name,name))patch(id,fields);
+}
+
+function renderNames(){
+  P.forEach(i=>{for(const [f,v] of [[$('n'+i),names[i]],[$('c'+i),colors[i]]])if(document.activeElement!==f)f.value=v});
+  const s=$('filter');
+  s.replaceChildren(el('option','anyone',{value:''}),...P.map(i=>el('option',names[i],{value:String(i)})));
+  s.value=filter;
+}
+
+function renderOverview(){
+  const head=el('tr');
+  head.append(el('th','Group'),...P.map(person),el('th','Games'),el('th','Ready'));
+  const body=el('tbody');
+  for(const g of groups){
+    const k=key(g);
+    if(filter!==''&&!g.includes(+filter))continue;
+    const list=inGroup(k),n=list.filter(([,x])=>isReady(x)).length;
+    const tr=el('tr',null,{className:k===sel?'sel':'',onclick:()=>{sel=k;armed='';render();$('detail').scrollIntoView({behavior:'smooth'})}});
+    const first=el('td');first.append(el('button',g.length+' players'));
+    const r=el('td');r.append(n?el('span',n,{className:'badge'}):el('span','0'));
+    tr.append(first,...P.map(i=>{const c=el('td');if(g.includes(i)){const d=dot(i);d.title=names[i];c.append(d)}return c}),el('td',list.length),r);
+    body.append(tr);
+  }
+  const th=el('thead');th.append(head);
+  $('overview').replaceChildren(th,body);
+}
+
+function toggle(label,on,who,fn){
+  const b=el('button',label,{type:'button',className:'small',onclick:()=>{fn(!on);render()}});
+  b.setAttribute('aria-pressed',!!on);b.setAttribute('aria-label',who+': '+label);
+  return b;
+}
+
+function renderDetail(){
+  const m=members(sel);
+  $('title').textContent=m.map(i=>names[i]).join(', ');
+  $('addbtn').disabled=!ready;
+  const list=inGroup(sel).sort(([,a],[,b])=>{
+    const rank=g=>g.done?2:isReady(g)?0:1;
+    return rank(a)-rank(b)||a.created-b.created;
+  });
+  if(!list.length){$('games').replaceChildren(el('p',ready?'No games yet for this group.':'Loading…'));return}
+  const head=el('tr');
+  head.append(el('th','Game'),...m.map(person),el('th','Game settings'));
+  const t=el('table');t.append(head);
+  for(const [id,g] of list){
+    const tr=el('tr',null,{className:g.done?'done':isReady(g)?'ready':''});
+    const first=el('td');first.append(el('b',g.name));
+    if(isReady(g))first.append(' ',el('span','Ready',{className:'badge'}));
+    if(g.done)first.append(' ',el('small','completed'));
+    tr.append(first);
+    for(const i of m){
+      const td=el('td'),pair=el('div',null,{className:'pair'});
+      pair.append(toggle('Play',g['w'+i],names[i],v=>patch(id,{['w'+i]:v})));
+      if(!g.free)pair.append(toggle('Own',g['o'+i],names[i],v=>patchSame(g.name,{['o'+i]:v})));
+      for(const b of pair.children)if(b.getAttribute('aria-pressed')==='true')Object.assign(b.style,{background:colors[i],borderColor:colors[i],color:textOn(colors[i])});
+      td.append(pair);tr.append(td);
+    }
+    const td=el('td'),pair=el('div',null,{className:'pair'});
+    pair.append(
+      toggle('Free',g.free,g.name,v=>patchSame(g.name,{free:v})),
+      toggle('Completed',g.done,g.name,v=>patch(id,{done:v})),
+      el('button',armed===id?'Confirm remove':'Remove',{type:'button',className:'small',onclick:()=>{
+        if(armed===id){remove(id);armed=''}else armed=id;render()}}));
+    td.append(pair);tr.append(td);t.append(tr);
+  }
+  $('games').replaceChildren(t);
+}
+function render(){renderOverview();renderDetail()}
+
+P.forEach(i=>{
+  const f=el('input',null,{id:'n'+i,maxLength:20,disabled:true});
+  f.setAttribute('aria-label','Name of player '+(i+1));
+  f.onchange=()=>{
+    names[i]=f.value.trim()||'Player '+(i+1);
+    write('names','PUT',names);
+    renderNames();render();
+  };
+  const c=el('input',null,{type:'color',id:'c'+i,value:colors[i],disabled:true});
+  c.setAttribute('aria-label','Colour of player '+(i+1));
+  c.onchange=()=>{colors[i]=c.value;write('colors/'+i,'PUT',c.value);render()};
+  const box=el('span');box.append(f,c);$('names').append(box);
+});
+$('filter').onchange=e=>{
+  filter=e.target.value;
+  if(filter!==''&&!members(sel).includes(+filter))sel=key(groups.find(g=>g.includes(+filter)));
+  render();
+};
+$('add').onsubmit=e=>{
+  e.preventDefault();
+  const name=$('gname').value.trim();
+  if(!name||!ready)return;
+  if(inGroup(sel).some(([,g])=>same(g.name,name))){$('status').textContent='This group already has that game.';return}
+  const data={group:sel,name,free:$('gfree').checked,done:false,created:Date.now()};
+  const twin=Object.values(games).find(g=>same(g.name,name));
+  if(twin){data.free=data.free||twin.free;P.forEach(i=>{if(twin['o'+i])data['o'+i]=true})}
+  create(Date.now().toString(36)+Math.random().toString(36).slice(2,7),data);
+  if(twin)patchSame(name,{free:data.free});
+  $('gname').value='';$('gfree').checked=false;render();
+};
+
+function unlock(){ready=true;P.forEach(i=>$('n'+i).disabled=$('c'+i).disabled=false);render()}
+function localMode(){
+  try{const s=JSON.parse(localStorage.getItem(LS));if(s){names=s.names;games=s.games;colors=s.colors||colors}}catch(e){}
+  $('status').textContent='No database set up yet: changes stay in this browser only.';
+  renderNames();unlock();
+}
+let latest=0;
+async function load(){
+  const n=++latest;
+  try{
+    await queue;
+    const r=await fetch(db+'/chart.json',{cache:'no-store'});
+    if(!r.ok)throw new Error(r.status);
+    const data=await r.json()||{};
+    if(n!==latest)return;
+    if(data.names)names=data.names;
+    if(data.colors)colors=colors.map((c,i)=>data.colors[i]||c);
+    games=Object.fromEntries(Object.entries(data.games||{}).filter(([,g])=>g.name&&g.group));
+    $('status').textContent='Live: everyone with this link sees the same list.';
+    renderNames();unlock();
+  }catch(e){$('status').textContent='Could not load the shared list. Check DB_URL and the database rules.'}
+}
+renderNames();render();
+if(!DB_URL)localMode();
+else{
+  db=DB_URL.replace(/\/+$/,'');
+  load();
+  const stream=new EventSource(db+'/chart.json');
+  stream.addEventListener('put',load);
+  stream.addEventListener('patch',load);
+}
+</script>
+</body>
+</html>
